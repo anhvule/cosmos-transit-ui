@@ -9,6 +9,7 @@ import '../../models/prediction_reading.dart';
 import '../../models/dasha_reading.dart';
 import '../../services/prediction_api_service.dart';
 import '../../services/storage_service.dart';
+import '../../services/favourites_store.dart';
 import '../investment_forecast/investment_forecast_screen.dart';
 import '../market_signal/market_signal_screen.dart';
 import '../dasha/dasha_screen.dart';
@@ -510,7 +511,7 @@ class _PredictionsScreenState extends State<PredictionsScreen>
 
   /// Quick-save the active transit date as a favourite without navigating
   /// away. Pops a tiny dialog for an optional title + a required memory note,
-  /// POSTs to /api/favourites with the current `_transitDate`, and confirms
+  /// saves the current `_transitDate` on the device, and confirms
   /// via snackbar. Errors surface inline.
   Future<void> _saveCurrentDateToFavourites() async {
     final entered = await showDialog<_QuickFav>(
@@ -519,8 +520,7 @@ class _PredictionsScreenState extends State<PredictionsScreen>
     );
     if (!mounted || entered == null) return;
     try {
-      await PredictionApiService.createFavourite(
-        userKey: StorageService.getDeviceKey(),
+      await FavouritesStore.add(
         transitDate: _formatDate(_transitDate),
         title: entered.title,
         description: entered.description,

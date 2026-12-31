@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'package:hive_flutter/hive_flutter.dart';
 import '../models/user_profile.dart';
+import 'favourites_store.dart';
 
 /// Local persistence layer.
 ///
@@ -33,6 +34,7 @@ class StorageService {
     Hive.registerAdapter(UserProfileAdapter());
     await Hive.openBox<UserProfile>(_profileBox);
     await Hive.openBox<String>(_cacheBox);
+    await Hive.openBox<String>(FavouritesStore.boxName);
     // Run the legacy migration synchronously so subsequent reads see the
     // canonical (id-keyed) layout.
     _migrateLegacyProfileIfPresent();
@@ -40,9 +42,8 @@ class StorageService {
 
   /// Stable opaque identifier for this install. Generated once on first call
   /// and cached in Hive — survives app restarts but not reinstalls. Used
-  /// purely as a `userKey` to scope server-side favourites; if it's lost,
-  /// the rows it owns become unreachable (acceptable trade-off for a no-auth
-  /// feature).
+  /// only to find this install's old server-side favourites for the one-time
+  /// import onto the device (see FavouritesStore).
   ///
   /// 16 bytes of crypto-strong randomness encoded as 32 hex chars (~UUID
   /// strength) — no extra package needed.

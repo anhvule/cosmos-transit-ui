@@ -707,38 +707,11 @@ class PredictionApiService {
     }
   }
 
-  // ─── Favourites — per-user transit-date bookmarks ────────────────────────
+  // ─── Favourites — legacy server copy, read once for the on-device import ──
 
-  /// Save a transit date to the user's favourites list with a memory note.
-  static Future<Favourite> createFavourite({
-    required String userKey,
-    required String transitDate, // YYYY-MM-DD
-    String? title,
-    required String description,
-  }) async {
-    final body = <String, dynamic>{
-      'userKey': userKey,
-      'transitDate': transitDate,
-      if (title != null && title.isNotEmpty) 'title': title,
-      'description': description,
-    };
-    final response = await http
-        .post(
-          Uri.parse('$_baseUrl/api/favourites'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode(body),
-        )
-        .timeout(const Duration(seconds: 30));
-    if (response.statusCode == 201) {
-      return Favourite.fromJson(
-          jsonDecode(response.body) as Map<String, dynamic>);
-    }
-    throw Exception(
-        'Failed to save favourite: ${response.statusCode} ${response.body}');
-  }
-
-  /// List all favourites belonging to the given device key, newest transit
-  /// dates first.
+  /// The favourites the server still holds for the given device key.
+  /// Favourites now live on the device (FavouritesStore); this only feeds
+  /// its one-time import.
   static Future<List<Favourite>> listFavourites(String userKey) async {
     final response = await http
         .get(Uri.parse(
@@ -752,22 +725,5 @@ class PredictionApiService {
     }
     throw Exception(
         'Failed to list favourites: ${response.statusCode} ${response.body}');
-  }
-
-  /// Delete one favourite. The server only deletes when the userKey matches
-  /// the row owner — a 404 means either the row doesn't exist or another
-  /// device wrote it.
-  static Future<void> deleteFavourite({
-    required int id,
-    required String userKey,
-  }) async {
-    final response = await http
-        .delete(Uri.parse(
-            '$_baseUrl/api/favourites/$id?userKey=${Uri.encodeQueryComponent(userKey)}'))
-        .timeout(const Duration(seconds: 30));
-    if (response.statusCode != 204) {
-      throw Exception(
-          'Failed to delete favourite: ${response.statusCode} ${response.body}');
-    }
   }
 }
