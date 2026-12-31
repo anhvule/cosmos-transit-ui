@@ -49,10 +49,10 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
         _error = null;
         _loading = false;
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = 'Could not load your favourites. Please try again.';
         _loading = false;
       });
     }
@@ -85,11 +85,11 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
         const SnackBar(content: Text('Saved to favourites')),
       );
       await _refresh();
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() => _loading = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not save: $e')),
+        const SnackBar(content: Text('Could not save. Please try again.')),
       );
     }
   }
@@ -105,10 +105,10 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
           duration: const Duration(seconds: 2),
         ),
       );
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not delete: $e')),
+        const SnackBar(content: Text('Could not delete. Please try again.')),
       );
     }
   }

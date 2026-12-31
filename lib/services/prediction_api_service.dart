@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../models/prediction_reading.dart';
 import '../models/investment_forecast.dart';
@@ -11,6 +14,7 @@ import '../models/favourite.dart';
 import '../models/market_signal.dart';
 import '../models/mind_energy.dart';
 import 'api_cache_service.dart';
+import 'api_exception.dart';
 
 class PredictionRequest {
   final String name;
@@ -94,6 +98,105 @@ class PredictionApiService {
   static String? lastEssenceCycleRawBody;
   static String? lastEssenceCycleSource; // 'cache' | 'network'
 
+  /// Makes the client for each request. Tests swap in a MockClient.
+  @visibleForTesting
+  static http.Client Function() clientFactory = http.Client.new;
+
+  /// Long enough for the host to wake up (30-60 s) plus a full queue of 15
+  /// readings at about 3 s each.
+  static const Duration _defaultTimeout = Duration(seconds: 120);
+
+  /// Sends one request and returns the body of a 200 answer. Every failure
+  /// is an [ApiException].
+  ///
+  /// Sends again, once, only when the connection failed before any answer.
+  /// After a timeout or an HTTP status the server may already have queued
+  /// the reading, so a second send would queue it twice.
+  static Future<String> _send(
+    http.Request Function() buildRequest, {
+    Duration timeout = _defaultTimeout,
+  }) async {
+    for (var canRetry = true;; canRetry = false) {
+      // A fresh client per send: closing it drops the connection, which
+      // gives up our place in the server's queue after a timeout.
+      final client = clientFactory();
+      var answered = false;
+      Future<http.Response> exchange() async {
+        final streamed = await client.send(buildRequest());
+        answered = true;
+        return http.Response.fromStream(streamed);
+      }
+
+      try {
+        final response = await exchange().timeout(timeout);
+        if (response.statusCode != 200) {
+          throw ApiException.fromStatus(response.statusCode);
+        }
+        return _readable(() => response.body);
+      } on TimeoutException {
+        throw const ApiException(ApiFailure.timeout);
+      } on http.ClientException {
+        if (canRetry && !answered) continue;
+        throw const ApiException(ApiFailure.noConnection);
+      } on SocketException {
+        if (canRetry && !answered) continue;
+        throw const ApiException(ApiFailure.noConnection);
+      } on IOException {
+        // e.g. a failed TLS handshake.
+        throw const ApiException(ApiFailure.noConnection);
+      } finally {
+        client.close();
+      }
+    }
+  }
+
+  /// POSTs [body] to an endpoint and returns the decoded JSON object.
+  /// [onRawBody] sees the response text before it is decoded.
+  static Future<Map<String, dynamic>> _post(
+    String endpoint,
+    Map<String, dynamic> body, {
+    Duration timeout = _defaultTimeout,
+    void Function(String raw)? onRawBody,
+  }) async {
+    final raw = await _send(
+      () => http.Request('POST', Uri.parse('$_baseUrl/api/$endpoint'))
+        ..headers['Content-Type'] = 'application/json'
+        ..body = jsonEncode(body),
+      timeout: timeout,
+    );
+    onRawBody?.call(raw);
+    return _readable(() => jsonDecode(raw) as Map<String, dynamic>);
+  }
+
+  // The calls below parse an answer before caching it, so one that can't be
+  // read is asked for again on Retry instead of failing until the cache expires.
+
+  /// Runs [parse], turning anything it throws on an unexpected payload into
+  /// an [ApiException].
+  static T _readable<T>(T Function() parse) {
+    try {
+      return parse();
+    } catch (_) {
+      throw const ApiException(ApiFailure.unreadable);
+    }
+  }
+
+  /// The cached reading [fetch] would return without the network, or null.
+  static PredictionReading? cached(
+      PredictionArea area, PredictionRequest request) {
+    final cached = ApiCacheService.read(area.path, request.toJson());
+    if (cached == null) return null;
+    return _readable(() => PredictionReading.fromJson(cached));
+  }
+
+  /// The cached reading [fetchDasha] would return without the network, or
+  /// null.
+  static DashaReading? cachedDasha(PredictionRequest request) {
+    final cached = ApiCacheService.read('dasha', request.toJson());
+    if (cached == null) return null;
+    return _readable(() => DashaReading.fromJson(cached));
+  }
+
   static Future<PredictionReading> fetch(
     PredictionArea area,
     PredictionRequest request, {
@@ -103,25 +206,14 @@ class PredictionApiService {
     final body = request.toJson();
 
     if (!forceRefresh) {
-      final cached = ApiCacheService.read(endpoint, body);
-      if (cached != null) return PredictionReading.fromJson(cached);
+      final hit = cached(area, request);
+      if (hit != null) return hit;
     }
 
-    final response = await http
-        .post(
-          Uri.parse('$_baseUrl/api/$endpoint'),
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode(body),
-        )
-        .timeout(const Duration(seconds: 60));
-
-    if (response.statusCode == 200) {
-      final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-      await ApiCacheService.write(endpoint, body, decoded);
-      return PredictionReading.fromJson(decoded);
-    }
-    throw Exception(
-        'Failed to fetch ${area.label} prediction: ${response.statusCode} ${response.body}');
+    final decoded = await _post(endpoint, body);
+    final reading = _readable(() => PredictionReading.fromJson(decoded));
+    await ApiCacheService.write(endpoint, body, decoded);
+    return reading;
   }
 
   /// Shared payload (excluding the period-specific field).
@@ -172,38 +264,16 @@ class PredictionApiService {
     if (!forceRefresh) {
       final cached = ApiCacheService.read(endpoint, body,
           scope: CacheScope.weekly);
-      if (cached != null) return InvestmentForecast.fromJson(cached);
+      if (cached != null) {
+        return _readable(() => InvestmentForecast.fromJson(cached));
+      }
     }
 
-    // Use a fresh client so this call doesn't contend with any other
-    // in-flight long request (e.g. monthly) on the default shared client.
-    Future<http.Response> doPost() {
-      final client = http.Client();
-      return client
-          .post(
-            Uri.parse('$_baseUrl/api/$endpoint'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 30))
-          .whenComplete(client.close);
-    }
-
-    http.Response response;
-    try {
-      response = await doPost();
-    } on Exception {
-      // One retry — covers a cold Heroku dyno that's slow on the first hit.
-      response = await doPost();
-    }
-    if (response.statusCode == 200) {
-      final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-      await ApiCacheService.write(endpoint, body, decoded,
-          scope: CacheScope.weekly);
-      return InvestmentForecast.fromJson(decoded);
-    }
-    throw Exception(
-        'Failed to fetch weekly forecast: ${response.statusCode} ${response.body}');
+    final decoded = await _post(endpoint, body);
+    final reading = _readable(() => InvestmentForecast.fromJson(decoded));
+    await ApiCacheService.write(endpoint, body, decoded,
+        scope: CacheScope.weekly);
+    return reading;
   }
 
   static Future<InvestmentForecast> fetchInvestmentMonthly({
@@ -232,29 +302,17 @@ class PredictionApiService {
     if (!forceRefresh) {
       final cached = ApiCacheService.read(endpoint, body,
           scope: CacheScope.monthly);
-      if (cached != null) return InvestmentForecast.fromJson(cached);
+      if (cached != null) {
+        return _readable(() => InvestmentForecast.fromJson(cached));
+      }
     }
 
-    final client = http.Client();
-    try {
-      final response = await client
-          .post(
-            Uri.parse('$_baseUrl/api/$endpoint'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 240));
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-        await ApiCacheService.write(endpoint, body, decoded,
-            scope: CacheScope.monthly);
-        return InvestmentForecast.fromJson(decoded);
-      }
-      throw Exception(
-          'Failed to fetch monthly forecast: ${response.statusCode} ${response.body}');
-    } finally {
-      client.close();
-    }
+    final decoded = await _post(endpoint, body,
+        timeout: const Duration(seconds: 240));
+    final reading = _readable(() => InvestmentForecast.fromJson(decoded));
+    await ApiCacheService.write(endpoint, body, decoded,
+        scope: CacheScope.monthly);
+    return reading;
   }
 
   /// Fetch the year's CAUTION dasha windows across the three bundled
@@ -274,28 +332,15 @@ class PredictionApiService {
 
     if (!forceRefresh) {
       final cached = ApiCacheService.read(endpoint, body);
-      if (cached != null) return CautionForecast.fromJson(cached);
+      if (cached != null) {
+        return _readable(() => CautionForecast.fromJson(cached));
+      }
     }
 
-    final client = http.Client();
-    try {
-      final response = await client
-          .post(
-            Uri.parse('$_baseUrl/api/$endpoint'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 60));
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-        await ApiCacheService.write(endpoint, body, decoded);
-        return CautionForecast.fromJson(decoded);
-      }
-      throw Exception(
-          'Failed to fetch caution dates: ${response.statusCode} ${response.body}');
-    } finally {
-      client.close();
-    }
+    final decoded = await _post(endpoint, body);
+    final reading = _readable(() => CautionForecast.fromJson(decoded));
+    await ApiCacheService.write(endpoint, body, decoded);
+    return reading;
   }
 
   /// Search every Vimshottari dasha period (MD/AD/PD/SD) overlapping
@@ -329,28 +374,15 @@ class PredictionApiService {
 
     if (!forceRefresh) {
       final cached = ApiCacheService.read(endpoint, body);
-      if (cached != null) return DashaRange.fromJson(cached);
+      if (cached != null) {
+        return _readable(() => DashaRange.fromJson(cached));
+      }
     }
 
-    final client = http.Client();
-    try {
-      final response = await client
-          .post(
-            Uri.parse('$_baseUrl/api/$endpoint'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 60));
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-        await ApiCacheService.write(endpoint, body, decoded);
-        return DashaRange.fromJson(decoded);
-      }
-      throw Exception(
-          'Failed to fetch dasha range: ${response.statusCode} ${response.body}');
-    } finally {
-      client.close();
-    }
+    final decoded = await _post(endpoint, body);
+    final reading = _readable(() => DashaRange.fromJson(decoded));
+    await ApiCacheService.write(endpoint, body, decoded);
+    return reading;
   }
 
   static Future<DashaReading> fetchDasha(
@@ -361,29 +393,14 @@ class PredictionApiService {
     final body = request.toJson();
 
     if (!forceRefresh) {
-      final cached = ApiCacheService.read(endpoint, body);
-      if (cached != null) return DashaReading.fromJson(cached);
+      final hit = cachedDasha(request);
+      if (hit != null) return hit;
     }
 
-    final client = http.Client();
-    try {
-      final response = await client
-          .post(
-            Uri.parse('$_baseUrl/api/$endpoint'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 30));
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-        await ApiCacheService.write(endpoint, body, decoded);
-        return DashaReading.fromJson(decoded);
-      }
-      throw Exception(
-          'Failed to fetch dasha: ${response.statusCode} ${response.body}');
-    } finally {
-      client.close();
-    }
+    final decoded = await _post(endpoint, body);
+    final reading = _readable(() => DashaReading.fromJson(decoded));
+    await ApiCacheService.write(endpoint, body, decoded);
+    return reading;
   }
 
   /// Tajika annual summary — Combined effect of factors analysed.
@@ -415,29 +432,16 @@ class PredictionApiService {
       // is more than enough.
       final cached =
           ApiCacheService.read(endpoint, body, scope: CacheScope.monthly);
-      if (cached != null) return YearlySummary.fromJson(cached);
+      if (cached != null) {
+        return _readable(() => YearlySummary.fromJson(cached));
+      }
     }
 
-    final client = http.Client();
-    try {
-      final response = await client
-          .post(
-            Uri.parse('$_baseUrl/api/$endpoint'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 60));
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-        await ApiCacheService.write(endpoint, body, decoded,
-            scope: CacheScope.monthly);
-        return YearlySummary.fromJson(decoded);
-      }
-      throw Exception(
-          'Failed to fetch yearly summary: ${response.statusCode} ${response.body}');
-    } finally {
-      client.close();
-    }
+    final decoded = await _post(endpoint, body);
+    final reading = _readable(() => YearlySummary.fromJson(decoded));
+    await ApiCacheService.write(endpoint, body, decoded,
+        scope: CacheScope.monthly);
+    return reading;
   }
 
   /// Daily overthinking / vitality scores (0–100) for one calendar month.
@@ -469,36 +473,16 @@ class PredictionApiService {
     if (!forceRefresh) {
       final cached = ApiCacheService.read(endpoint, cacheBody,
           scope: CacheScope.monthly);
-      if (cached != null) return MindEnergyMonth.fromJson(cached);
+      if (cached != null) {
+        return _readable(() => MindEnergyMonth.fromJson(cached));
+      }
     }
 
-    Future<http.Response> doPost() {
-      final client = http.Client();
-      return client
-          .post(
-            Uri.parse('$_baseUrl/api/$endpoint'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 60))
-          .whenComplete(client.close);
-    }
-
-    http.Response response;
-    try {
-      response = await doPost();
-    } on Exception {
-      // One retry — covers a cold server that's slow on the first hit.
-      response = await doPost();
-    }
-    if (response.statusCode == 200) {
-      final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-      await ApiCacheService.write(endpoint, cacheBody, decoded,
-          scope: CacheScope.monthly);
-      return MindEnergyMonth.fromJson(decoded);
-    }
-    throw Exception(
-        'Failed to fetch mind & energy: ${response.statusCode} ${response.body}');
+    final decoded = await _post(endpoint, body);
+    final reading = _readable(() => MindEnergyMonth.fromJson(decoded));
+    await ApiCacheService.write(endpoint, cacheBody, decoded,
+        scope: CacheScope.monthly);
+    return reading;
   }
 
   /// Sun-transit monthly predictions for a Tajika year.
@@ -533,32 +517,16 @@ class PredictionApiService {
     if (!forceRefresh) {
       final cached = ApiCacheService.read(endpoint, cacheBody,
           scope: CacheScope.monthly);
-      if (cached != null) return MonthlyPrediction.fromJson(cached);
+      if (cached != null) {
+        return _readable(() => MonthlyPrediction.fromJson(cached));
+      }
     }
 
-    final client = http.Client();
-    try {
-      final response = await client
-          .post(
-            Uri.parse('$_baseUrl/api/$endpoint'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(body),
-          )
-          // The backend computes a Sun-return bisect plus 12 sign ingresses,
-          // each spawning a kerykeion subprocess. On a cold dyno it can take
-          // close to 60s.
-          .timeout(const Duration(seconds: 90));
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-        await ApiCacheService.write(endpoint, cacheBody, decoded,
-            scope: CacheScope.monthly);
-        return MonthlyPrediction.fromJson(decoded);
-      }
-      throw Exception(
-          'Failed to fetch monthly prediction: ${response.statusCode} ${response.body}');
-    } finally {
-      client.close();
-    }
+    final decoded = await _post(endpoint, body);
+    final reading = _readable(() => MonthlyPrediction.fromJson(decoded));
+    await ApiCacheService.write(endpoint, cacheBody, decoded,
+        scope: CacheScope.monthly);
+    return reading;
   }
 
   /// Vedic wealth analysis from the natal chart — five-section report
@@ -587,29 +555,16 @@ class PredictionApiService {
       // is more than sufficient.
       final cached =
           ApiCacheService.read(endpoint, body, scope: CacheScope.monthly);
-      if (cached != null) return WealthAnalysis.fromJson(cached);
+      if (cached != null) {
+        return _readable(() => WealthAnalysis.fromJson(cached));
+      }
     }
 
-    final client = http.Client();
-    try {
-      final response = await client
-          .post(
-            Uri.parse('$_baseUrl/api/$endpoint'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 60));
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-        await ApiCacheService.write(endpoint, body, decoded,
-            scope: CacheScope.monthly);
-        return WealthAnalysis.fromJson(decoded);
-      }
-      throw Exception(
-          'Failed to fetch wealth analysis: ${response.statusCode} ${response.body}');
-    } finally {
-      client.close();
-    }
+    final decoded = await _post(endpoint, body);
+    final reading = _readable(() => WealthAnalysis.fromJson(decoded));
+    await ApiCacheService.write(endpoint, body, decoded,
+        scope: CacheScope.monthly);
+    return reading;
   }
 
   static Future<EssenceCycle> fetchEssenceCycle({
@@ -634,32 +589,18 @@ class PredictionApiService {
         lastEssenceCycleRawBody =
             const JsonEncoder.withIndent('  ').convert(cached);
         lastEssenceCycleSource = 'cache';
-        return EssenceCycle.fromJson(cached);
+        return _readable(() => EssenceCycle.fromJson(cached));
       }
     }
 
-    final client = http.Client();
-    try {
-      final response = await client
-          .post(
-            Uri.parse('$_baseUrl/api/$endpoint'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 30));
-      if (response.statusCode == 200) {
-        lastEssenceCycleRawBody = response.body;
-        lastEssenceCycleSource = 'network';
-        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-        await ApiCacheService.write(endpoint, body, decoded,
-            scope: CacheScope.monthly);
-        return EssenceCycle.fromJson(decoded);
-      }
-      throw Exception(
-          'Failed to fetch essence cycle: ${response.statusCode} ${response.body}');
-    } finally {
-      client.close();
-    }
+    final decoded = await _post(endpoint, body, onRawBody: (raw) {
+      lastEssenceCycleRawBody = raw;
+      lastEssenceCycleSource = 'network';
+    });
+    final reading = _readable(() => EssenceCycle.fromJson(decoded));
+    await ApiCacheService.write(endpoint, body, decoded,
+        scope: CacheScope.monthly);
+    return reading;
   }
 
   /// Fetch the weekly speculative-market signal aggregated across the
@@ -679,32 +620,16 @@ class PredictionApiService {
     if (!forceRefresh) {
       final cached = ApiCacheService.read(endpoint, body,
           scope: CacheScope.weekly);
-      if (cached != null) return WeeklyMarketSignal.fromJson(cached);
+      if (cached != null) {
+        return _readable(() => WeeklyMarketSignal.fromJson(cached));
+      }
     }
 
-    final client = http.Client();
-    try {
-      final response = await client
-          .post(
-            Uri.parse('$_baseUrl/api/$endpoint'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(body),
-          )
-          // 3 profiles × Python kerykeion batch over 7 days. Cold dyno can
-          // take noticeably longer than the per-profile investment-weekly
-          // call — give it generous headroom.
-          .timeout(const Duration(seconds: 90));
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-        await ApiCacheService.write(endpoint, body, decoded,
-            scope: CacheScope.weekly);
-        return WeeklyMarketSignal.fromJson(decoded);
-      }
-      throw Exception(
-          'Failed to fetch weekly market signal: ${response.statusCode} ${response.body}');
-    } finally {
-      client.close();
-    }
+    final decoded = await _post(endpoint, body);
+    final reading = _readable(() => WeeklyMarketSignal.fromJson(decoded));
+    await ApiCacheService.write(endpoint, body, decoded,
+        scope: CacheScope.weekly);
+    return reading;
   }
 
   // ─── Favourites — legacy server copy, read once for the on-device import ──
@@ -713,14 +638,10 @@ class PredictionApiService {
   /// Favourites now live on the device (FavouritesStore); this only feeds
   /// its one-time import.
   static Future<List<Favourite>> listFavourites(String userKey) async {
-    final response = await http
-        .get(Uri.parse(
-            '$_baseUrl/api/favourites?userKey=${Uri.encodeQueryComponent(userKey)}'))
-        .timeout(const Duration(seconds: 30));
-    if (response.statusCode == 200) {
-      return Favourite.listFromJson(jsonDecode(response.body) as List);
-    }
-    throw Exception(
-        'Failed to list favourites: ${response.statusCode} ${response.body}');
+    final raw = await _send(() => http.Request(
+        'GET',
+        Uri.parse(
+            '$_baseUrl/api/favourites?userKey=${Uri.encodeQueryComponent(userKey)}')));
+    return _readable(() => Favourite.listFromJson(jsonDecode(raw) as List));
   }
 }

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../../models/mind_energy.dart';
+import '../../services/api_exception.dart';
 import '../../services/prediction_api_service.dart';
 import '../../widgets/cosmic_loader.dart';
 
@@ -112,7 +113,7 @@ class _MindEnergyScreenState extends State<MindEnergyScreen> {
     } catch (e) {
       if (!mounted || requested != _monthKey) return;
       setState(() {
-        _error = e.toString();
+        _error = plainErrorMessage(e);
         _loading = false;
       });
     }

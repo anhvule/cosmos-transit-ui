@@ -10,7 +10,7 @@ A Flutter (iOS-only) app delivering Vedic-astrology readings and a speculative-m
 - Vedic wealth analysis (lagna, nakshatra, house analysis, hora, yogas)
 - Numerology "essence cycle" reports
 - Multiple saved profiles per device, with per-profile topic filtering
-- Favourites — bookmarkable transit dates with notes, synced per-device via a server-side key
+- Favourites — bookmarkable transit dates with notes, stored on the device
 
 ## Getting started
 
