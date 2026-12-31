@@ -6,40 +6,10 @@ import '../../models/mind_energy.dart';
 import '../../services/api_exception.dart';
 import '../../services/prediction_api_service.dart';
 import '../../widgets/cosmic_loader.dart';
+import 'mind_energy_metrics.dart';
 
-class _Metric {
-  final String key; // matches MindEnergyDriver.metric
-  final String label;
-  final Color color;
-  final double Function(MindEnergyDay) pick;
-  const _Metric(this.key, this.label, this.color, this.pick);
-}
-
-final _metrics = <_Metric>[
-  _Metric(
-    'overthinking',
-    'Overthinking',
-    const Color(0xFFFBBF24),
-    (d) => d.overthinking,
-  ),
-  _Metric('vitality', 'Vitality', const Color(0xFF4ADE80), (d) => d.vitality),
-  _Metric('focus', 'Focus', const Color(0xFF60A5FA), (d) => d.focus),
-  _Metric(
-    'irritability',
-    'Irritability',
-    const Color(0xFFF87171),
-    (d) => d.irritability,
-  ),
-  _Metric(
-    'steadiness',
-    'Steadiness',
-    const Color(0xFFC084FC),
-    (d) => d.steadiness,
-  ),
-];
-
-Color _colorFor(String key) => _metrics
-    .firstWhere((m) => m.key == key, orElse: () => _metrics.first)
+Color _colorFor(String key) => mindEnergyMetrics
+    .firstWhere((m) => m.key == key, orElse: () => mindEnergyMetrics.first)
     .color;
 
 /// Monthly line chart of daily Mind & Energy scores (0–100) — wraps
@@ -306,7 +276,7 @@ class _Legend extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget item(_Metric m) {
+    Widget item(MindEnergyMetric m) {
       final on = visible.contains(m.key);
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -350,7 +320,7 @@ class _Legend extends StatelessWidget {
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        for (final m in _metrics) item(m),
+        for (final m in mindEnergyMetrics) item(m),
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -489,7 +459,7 @@ class _Chart extends StatelessWidget {
           // Each visible metric's monthly average, so the month's overall
           // level reads at a glance under the daily swings.
           horizontalLines: [
-            for (final m in _metrics)
+            for (final m in mindEnergyMetrics)
               if (visible.contains(m.key))
                 HorizontalLine(
                   y: days.map(m.pick).reduce((a, b) => a + b) / days.length,
@@ -547,7 +517,7 @@ class _Chart extends StatelessWidget {
           },
         ),
         lineBarsData: [
-          for (final m in _metrics)
+          for (final m in mindEnergyMetrics)
             if (visible.contains(m.key)) _line(m.color, m.pick),
         ],
       ),
@@ -649,7 +619,7 @@ class _MonthAverages extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final metrics = _metrics.where((m) => visible.contains(m.key)).toList();
+    final metrics = mindEnergyMetrics.where((m) => visible.contains(m.key)).toList();
     final headStyle = TextStyle(
       color: Colors.white.withValues(alpha: 0.6),
       fontSize: 11,
@@ -798,7 +768,7 @@ class _DayCard extends StatelessWidget {
             builder: (context, constraints) => Wrap(
               runSpacing: 14,
               children: [
-                for (final m in _metrics)
+                for (final m in mindEnergyMetrics)
                   SizedBox(
                     width: constraints.maxWidth / 2,
                     child: _Score(

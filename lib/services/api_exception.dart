@@ -9,7 +9,19 @@ enum ApiFailure {
   unreadable,
 }
 
-extension ApiFailureMessage on ApiFailure {
+extension ApiFailureInfo on ApiFailure {
+  /// Whether readings still waiting to be sent should not be: they would most
+  /// likely fail the same way, each after its own wait of up to two minutes
+  /// if the server is silent.
+  bool get stopsTheRest => switch (this) {
+        ApiFailure.busy ||
+        ApiFailure.dailyLimit ||
+        ApiFailure.timeout ||
+        ApiFailure.noConnection =>
+          true,
+        _ => false,
+      };
+
   /// One plain sentence for the reader.
   String get message {
     switch (this) {

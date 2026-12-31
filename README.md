@@ -4,6 +4,7 @@ A Flutter (iOS-only) app delivering Vedic-astrology readings and a speculative-m
 
 ## Features
 
+- Daily brief: today's dasha, transits, market signal and Mind & Energy scores on one page
 - Daily/monthly/yearly astrological predictions (career, relationship, advice, food)
 - Investment forecasts (weekly/monthly) and a Vimshottari Dasha timeline with a yearly caution forecast
 - Weekly market signal aggregated across bundled investor charts (Druckenmiller / Ackman / Soros)
