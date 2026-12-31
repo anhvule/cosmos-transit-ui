@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 
 import '../../models/yearly_summary.dart';
 import '../../models/monthly_prediction.dart';
+import '../../services/api_exception.dart';
 import '../../services/prediction_api_service.dart';
 import '../../widgets/cosmic_loader.dart';
 
@@ -81,7 +82,7 @@ class _YearlyScreenState extends State<YearlyScreen>
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _summaryError = e.toString();
+        _summaryError = plainErrorMessage(e);
         _summaryLoading = false;
       });
     }
@@ -111,7 +112,7 @@ class _YearlyScreenState extends State<YearlyScreen>
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _monthlyError = e.toString();
+        _monthlyError = plainErrorMessage(e);
         _monthlyLoading = false;
       });
     }

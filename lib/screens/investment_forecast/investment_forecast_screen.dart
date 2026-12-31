@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../models/investment_forecast.dart';
+import '../../services/api_exception.dart';
 import '../../services/prediction_api_service.dart';
 import '../../widgets/cosmic_loader.dart';
 
@@ -64,7 +65,7 @@ class _InvestmentForecastScreenState extends State<InvestmentForecastScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
-    // Only auto-fetch weekly on open. Monthly is heavy (Heroku H12 risk) —
+    // Only auto-fetch weekly on open. Monthly is heavy for the server —
     // fire it lazily the first time the user switches to the Monthly tab.
     _tabController.addListener(_onTabChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _fetchWeekly());
@@ -115,7 +116,7 @@ class _InvestmentForecastScreenState extends State<InvestmentForecastScreen>
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _weeklyError = e.toString();
+        _weeklyError = plainErrorMessage(e);
         _loadingWeekly = false;
       });
     }
@@ -146,7 +147,7 @@ class _InvestmentForecastScreenState extends State<InvestmentForecastScreen>
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _monthlyError = e.toString();
+        _monthlyError = plainErrorMessage(e);
         _loadingMonthly = false;
       });
     }

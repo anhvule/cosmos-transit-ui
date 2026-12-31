@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../models/essence_cycle.dart';
+import '../../services/api_exception.dart';
 import '../../services/prediction_api_service.dart';
 import '../../widgets/cosmic_loader.dart';
 
@@ -86,7 +87,7 @@ class _EssenceCycleScreenState extends State<EssenceCycleScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = plainErrorMessage(e);
         _loading = false;
       });
     }

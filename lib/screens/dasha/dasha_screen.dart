@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../models/dasha_reading.dart';
+import '../../services/api_exception.dart';
 import '../../services/prediction_api_service.dart';
 import '../../widgets/cosmic_loader.dart';
 
@@ -181,7 +182,7 @@ class _DashaScreenState extends State<DashaScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _cautionError = e.toString();
+        _cautionError = plainErrorMessage(e);
         _cautionLoading = false;
       });
     }
@@ -267,7 +268,7 @@ class _DashaScreenState extends State<DashaScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _searchError = e.toString();
+        _searchError = plainErrorMessage(e);
         _searchLoading = false;
       });
     }
@@ -312,7 +313,7 @@ class _DashaScreenState extends State<DashaScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = plainErrorMessage(e);
         _loading = false;
       });
     }

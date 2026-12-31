@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import '../../models/prediction_reading.dart';
 import '../../models/dasha_reading.dart';
+import '../../services/api_exception.dart';
 import '../../services/prediction_api_service.dart';
 import '../../services/storage_service.dart';
 import '../../services/favourites_store.dart';
@@ -141,6 +142,10 @@ class _PredictionsScreenState extends State<PredictionsScreen>
   String? _dashaError;
   bool _dashaLoading = false;
 
+  // Goes up with every _fetchAll. A fetch started under an older number is
+  // stale: it must stop sending and must not touch the tabs.
+  int _fetchRun = 0;
+
   // Collapsible panel state — default expanded so user sees inputs on first run
   bool _formExpanded = true;
 
@@ -225,11 +230,12 @@ class _PredictionsScreenState extends State<PredictionsScreen>
         _lastGeocodedCity = city;
       });
       _showCoordinatesAlert(city, loc.latitude, loc.longitude);
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
         _geocoding = false;
-        _cityError = 'Lookup failed: ${e.toString()}';
+        _cityError =
+            'Could not look up this city. Check the spelling and your connection.';
       });
     }
   }
@@ -532,10 +538,10 @@ class _PredictionsScreenState extends State<PredictionsScreen>
           duration: const Duration(seconds: 2),
         ),
       );
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not save: $e')),
+        const SnackBar(content: Text('Could not save. Please try again.')),
       );
     }
   }
@@ -600,77 +606,123 @@ class _PredictionsScreenState extends State<PredictionsScreen>
   }
 
   Future<void> _fetchAll({bool forceRefresh = false}) async {
+    final run = ++_fetchRun;
     // If the user typed a new city since the last geocode, derive lat/lng
     // first so they don't have to remember to tap the Find button.
     final city = _cityController.text.trim();
     if (city.isNotEmpty && city != _lastGeocodedCity) {
       await _lookupCity();
-      if (_cityError != null) return;
+      if (!mounted || run != _fetchRun) return;
+      if (_cityError != null) {
+        _clearLoading();
+        return;
+      }
     }
     final req = _buildRequest();
     if (req == null) {
-      if (!mounted) return;
+      _clearLoading();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please fill all fields correctly.')),
       );
       return;
     }
-    // Auto-collapse the form after submitting so the reading gets screen space
-    // and pre-mark every tab as loading so the user gets immediate feedback
-    // (workers below process the queue with bounded concurrency).
+
+    // Only the topics this profile cares about, then dasha (null), with the
+    // tab the user is looking at moved to the front.
+    final pending = <PredictionArea?>[..._visibleAreas, null];
+    pending.insert(0, pending.removeAt(_tabController.index));
+
+    // Auto-collapse the form after submitting so the reading gets screen space.
+    // Cached readings show right away; every other tab is marked as loading
+    // so the user gets immediate feedback while it waits its turn.
     setState(() {
       _formExpanded = false;
-      // Only mark the visible tabs as loading — there's no point fetching
-      // areas the active profile has filtered out.
-      for (final a in _visibleAreas) {
-        _loading[a] = true;
-        _errors[a] = null;
+      if (!forceRefresh) pending.removeWhere((a) => _showCached(a, req));
+      for (final a in pending) {
+        _markLoading(a);
       }
-      _dashaLoading = true;
-      _dashaError = null;
     });
 
-    // The free Heroku dyno runs a single Node.js worker that spawns a
-    // Python ephemeris process per request. Firing all 7 prediction calls
-    // at once queues them on the dyno; the slowest miss Heroku's 30s H12
-    // router timeout and all return 503. Cap concurrency so the dyno can
-    // finish each request within its router budget.
-    const concurrency = 2;
-    // Only fetch the topics this profile cares about.
-    final queue = List<PredictionArea>.from(_visibleAreas);
-    Future<void> worker() async {
-      while (queue.isNotEmpty) {
-        final area = queue.removeAt(0);
-        await _fetchOne(area, req,
-            forceRefresh: forceRefresh, markLoading: false);
+    // The server computes one reading at a time, so sending them together
+    // only makes them wait in its queue. Send the next one when the last
+    // one is answered.
+    while (pending.isNotEmpty) {
+      final area = pending.removeAt(0);
+      final failure = await _fetchOne(area, req, forceRefresh: forceRefresh);
+      if (!mounted || run != _fetchRun) return;
+      if (failure == ApiFailure.busy || failure == ApiFailure.dailyLimit) {
+        // The rest would get the same answer.
+        setState(() {
+          for (final a in pending) {
+            _showError(a, failure!.message);
+          }
+        });
+        return;
       }
     }
-    // Run the area workers and the single dasha fetch in parallel — the
-    // dasha endpoint runs its own kerykeion call so it doesn't compete
-    // for the 2-slot worker pool.
-    await Future.wait([
-      ...List.generate(concurrency, (_) => worker()),
-      _fetchDasha(req, forceRefresh: forceRefresh),
-    ]);
   }
 
-  Future<void> _fetchDasha(PredictionRequest req,
-      {bool forceRefresh = false}) async {
-    try {
-      final result =
-          await PredictionApiService.fetchDasha(req, forceRefresh: forceRefresh);
-      if (!mounted) return;
-      setState(() {
-        _dashaResult = result;
-        _dashaLoading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _dashaError = e.toString();
-        _dashaLoading = false;
-      });
+  // The helpers below take the tab they act on: a PredictionArea, or null
+  // for the "Current Dasha" tab. The ones without their own setState are
+  // called inside one.
+
+  void _markLoading(PredictionArea? area) {
+    if (area == null) {
+      _dashaLoading = true;
+      _dashaError = null;
+    } else {
+      _loading[area] = true;
+      _errors[area] = null;
     }
+  }
+
+  void _showError(PredictionArea? area, String message) {
+    if (area == null) {
+      _dashaError = message;
+      _dashaLoading = false;
+    } else {
+      _errors[area] = message;
+      _loading[area] = false;
+    }
+  }
+
+  void _showDasha(DashaReading reading) {
+    _dashaResult = reading;
+    _dashaError = null;
+    _dashaLoading = false;
+  }
+
+  void _showReading(PredictionArea area, PredictionReading reading) {
+    _results[area] = reading;
+    _errors[area] = null;
+    _loading[area] = false;
+  }
+
+  /// Fills the tab from the cache. Returns false when it has to be fetched.
+  bool _showCached(PredictionArea? area, PredictionRequest req) {
+    try {
+      if (area == null) {
+        final reading = PredictionApiService.cachedDasha(req);
+        if (reading == null) return false;
+        _showDasha(reading);
+      } else {
+        final reading = PredictionApiService.cached(area, req);
+        if (reading == null) return false;
+        _showReading(area, reading);
+      }
+      return true;
+    } on ApiException {
+      return false; // _fetchOne reports it on the tab
+    }
+  }
+
+  /// Stops every loading indicator, for a fetch that ends before sending
+  /// anything: the one it replaced no longer updates the tabs.
+  void _clearLoading() {
+    setState(() {
+      _loading.clear();
+      _dashaLoading = false;
+    });
   }
 
   IconData _iconFor(PredictionArea a) {
@@ -686,28 +738,30 @@ class _PredictionsScreenState extends State<PredictionsScreen>
     }
   }
 
-  Future<void> _fetchOne(PredictionArea area, PredictionRequest req,
-      {bool forceRefresh = false, bool markLoading = true}) async {
-    if (markLoading) {
-      setState(() {
-        _loading[area] = true;
-        _errors[area] = null;
-      });
-    }
+  /// Fetches one tab's reading and shows it, or its error, on the tab.
+  /// Returns why the API call failed, or null.
+  Future<ApiFailure?> _fetchOne(PredictionArea? area, PredictionRequest req,
+      {bool forceRefresh = false}) async {
+    final run = _fetchRun;
+    setState(() => _markLoading(area));
     try {
-      final result =
-          await PredictionApiService.fetch(area, req, forceRefresh: forceRefresh);
-      if (!mounted) return;
-      setState(() {
-        _results[area] = result;
-        _loading[area] = false;
-      });
+      final VoidCallback show;
+      if (area == null) {
+        final reading = await PredictionApiService.fetchDasha(req,
+            forceRefresh: forceRefresh);
+        show = () => _showDasha(reading);
+      } else {
+        final reading = await PredictionApiService.fetch(area, req,
+            forceRefresh: forceRefresh);
+        show = () => _showReading(area, reading);
+      }
+      if (mounted && run == _fetchRun) setState(show);
+      return null;
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errors[area] = e.toString();
-        _loading[area] = false;
-      });
+      if (mounted && run == _fetchRun) {
+        setState(() => _showError(area, plainErrorMessage(e)));
+      }
+      return e is ApiException ? e.failure : null;
     }
   }
 
@@ -1378,7 +1432,7 @@ class _PredictionsScreenState extends State<PredictionsScreen>
               ElevatedButton(
                 onPressed: () {
                   final req = _buildRequest();
-                  if (req != null) _fetchDasha(req);
+                  if (req != null) _fetchOne(null, req);
                 },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF7C4DFF),
