@@ -9,6 +9,7 @@ import '../models/monthly_prediction.dart';
 import '../models/wealth_analysis.dart';
 import '../models/favourite.dart';
 import '../models/market_signal.dart';
+import '../models/mind_energy.dart';
 import 'api_cache_service.dart';
 
 class PredictionRequest {
@@ -545,6 +546,60 @@ class PredictionApiService {
       }
       throw Exception(
           'Failed to fetch wealth analysis: ${response.statusCode} ${response.body}');
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Five daily Mind & Energy scores for one month, with each day's drivers.
+  /// [month] is YYYY-MM.
+  static Future<MindEnergyMonth> fetchMindEnergyMonthly({
+    required String name,
+    required String birthDate,
+    required String birthTime,
+    required double latitude,
+    required double longitude,
+    required int timezone,
+    required String month,
+    bool forceRefresh = false,
+  }) async {
+    const endpoint = 'mind-energy-monthly';
+    final body = {
+      ..._baseBody(
+        name: name,
+        birthDate: birthDate,
+        birthTime: birthTime,
+        latitude: latitude,
+        longitude: longitude,
+        timezone: timezone,
+      ),
+      'month': month,
+    };
+
+    if (!forceRefresh) {
+      final cached =
+          ApiCacheService.read(endpoint, body, scope: CacheScope.monthly);
+      if (cached != null) return MindEnergyMonth.fromJson(cached);
+    }
+
+    final client = http.Client();
+    try {
+      final response = await client
+          .post(
+            Uri.parse('$_baseUrl/api/$endpoint'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(body),
+          )
+          // One batched engine call for the whole month; slow on a cold start.
+          .timeout(const Duration(seconds: 90));
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+        await ApiCacheService.write(endpoint, body, decoded,
+            scope: CacheScope.monthly);
+        return MindEnergyMonth.fromJson(decoded);
+      }
+      throw Exception(
+          'Failed to fetch Mind & Energy scores: ${response.statusCode} ${response.body}');
     } finally {
       client.close();
     }
