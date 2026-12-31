@@ -142,6 +142,13 @@ class _PredictionsScreenState extends State<PredictionsScreen>
   String? _dashaError;
   bool _dashaLoading = false;
 
+  static const _stopsTheRest = {
+    ApiFailure.busy,
+    ApiFailure.dailyLimit,
+    ApiFailure.timeout,
+    ApiFailure.noConnection,
+  };
+
   // Goes up with every _fetchAll. A fetch started under an older number is
   // stale: it must stop sending and must not touch the tabs.
   int _fetchRun = 0;
@@ -650,8 +657,9 @@ class _PredictionsScreenState extends State<PredictionsScreen>
       final area = pending.removeAt(0);
       final failure = await _fetchOne(area, req, forceRefresh: forceRefresh);
       if (!mounted || run != _fetchRun) return;
-      if (failure == ApiFailure.busy || failure == ApiFailure.dailyLimit) {
-        // The rest would get the same answer.
+      if (_stopsTheRest.contains(failure)) {
+        // The rest would most likely fail the same way, each after its own
+        // wait of up to two minutes if the server is silent.
         setState(() {
           for (final a in pending) {
             _showError(a, failure!.message);

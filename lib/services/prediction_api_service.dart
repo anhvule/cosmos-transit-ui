@@ -168,6 +168,9 @@ class PredictionApiService {
     return _readable(() => jsonDecode(raw) as Map<String, dynamic>);
   }
 
+  // The calls below parse an answer before caching it, so one that can't be
+  // read is asked for again on Retry instead of failing until the cache expires.
+
   /// Runs [parse], turning anything it throws on an unexpected payload into
   /// an [ApiException].
   static T _readable<T>(T Function() parse) {
@@ -208,8 +211,9 @@ class PredictionApiService {
     }
 
     final decoded = await _post(endpoint, body);
+    final reading = _readable(() => PredictionReading.fromJson(decoded));
     await ApiCacheService.write(endpoint, body, decoded);
-    return _readable(() => PredictionReading.fromJson(decoded));
+    return reading;
   }
 
   /// Shared payload (excluding the period-specific field).
@@ -266,9 +270,10 @@ class PredictionApiService {
     }
 
     final decoded = await _post(endpoint, body);
+    final reading = _readable(() => InvestmentForecast.fromJson(decoded));
     await ApiCacheService.write(endpoint, body, decoded,
         scope: CacheScope.weekly);
-    return _readable(() => InvestmentForecast.fromJson(decoded));
+    return reading;
   }
 
   static Future<InvestmentForecast> fetchInvestmentMonthly({
@@ -304,9 +309,10 @@ class PredictionApiService {
 
     final decoded = await _post(endpoint, body,
         timeout: const Duration(seconds: 240));
+    final reading = _readable(() => InvestmentForecast.fromJson(decoded));
     await ApiCacheService.write(endpoint, body, decoded,
         scope: CacheScope.monthly);
-    return _readable(() => InvestmentForecast.fromJson(decoded));
+    return reading;
   }
 
   /// Fetch the year's CAUTION dasha windows across the three bundled
@@ -332,8 +338,9 @@ class PredictionApiService {
     }
 
     final decoded = await _post(endpoint, body);
+    final reading = _readable(() => CautionForecast.fromJson(decoded));
     await ApiCacheService.write(endpoint, body, decoded);
-    return _readable(() => CautionForecast.fromJson(decoded));
+    return reading;
   }
 
   /// Search every Vimshottari dasha period (MD/AD/PD/SD) overlapping
@@ -373,8 +380,9 @@ class PredictionApiService {
     }
 
     final decoded = await _post(endpoint, body);
+    final reading = _readable(() => DashaRange.fromJson(decoded));
     await ApiCacheService.write(endpoint, body, decoded);
-    return _readable(() => DashaRange.fromJson(decoded));
+    return reading;
   }
 
   static Future<DashaReading> fetchDasha(
@@ -390,8 +398,9 @@ class PredictionApiService {
     }
 
     final decoded = await _post(endpoint, body);
+    final reading = _readable(() => DashaReading.fromJson(decoded));
     await ApiCacheService.write(endpoint, body, decoded);
-    return _readable(() => DashaReading.fromJson(decoded));
+    return reading;
   }
 
   /// Tajika annual summary — Combined effect of factors analysed.
@@ -429,9 +438,10 @@ class PredictionApiService {
     }
 
     final decoded = await _post(endpoint, body);
+    final reading = _readable(() => YearlySummary.fromJson(decoded));
     await ApiCacheService.write(endpoint, body, decoded,
         scope: CacheScope.monthly);
-    return _readable(() => YearlySummary.fromJson(decoded));
+    return reading;
   }
 
   /// Daily overthinking / vitality scores (0–100) for one calendar month.
@@ -469,9 +479,10 @@ class PredictionApiService {
     }
 
     final decoded = await _post(endpoint, body);
+    final reading = _readable(() => MindEnergyMonth.fromJson(decoded));
     await ApiCacheService.write(endpoint, cacheBody, decoded,
         scope: CacheScope.monthly);
-    return _readable(() => MindEnergyMonth.fromJson(decoded));
+    return reading;
   }
 
   /// Sun-transit monthly predictions for a Tajika year.
@@ -512,9 +523,10 @@ class PredictionApiService {
     }
 
     final decoded = await _post(endpoint, body);
+    final reading = _readable(() => MonthlyPrediction.fromJson(decoded));
     await ApiCacheService.write(endpoint, cacheBody, decoded,
         scope: CacheScope.monthly);
-    return _readable(() => MonthlyPrediction.fromJson(decoded));
+    return reading;
   }
 
   /// Vedic wealth analysis from the natal chart — five-section report
@@ -549,9 +561,10 @@ class PredictionApiService {
     }
 
     final decoded = await _post(endpoint, body);
+    final reading = _readable(() => WealthAnalysis.fromJson(decoded));
     await ApiCacheService.write(endpoint, body, decoded,
         scope: CacheScope.monthly);
-    return _readable(() => WealthAnalysis.fromJson(decoded));
+    return reading;
   }
 
   static Future<EssenceCycle> fetchEssenceCycle({
@@ -584,9 +597,10 @@ class PredictionApiService {
       lastEssenceCycleRawBody = raw;
       lastEssenceCycleSource = 'network';
     });
+    final reading = _readable(() => EssenceCycle.fromJson(decoded));
     await ApiCacheService.write(endpoint, body, decoded,
         scope: CacheScope.monthly);
-    return _readable(() => EssenceCycle.fromJson(decoded));
+    return reading;
   }
 
   /// Fetch the weekly speculative-market signal aggregated across the
@@ -612,9 +626,10 @@ class PredictionApiService {
     }
 
     final decoded = await _post(endpoint, body);
+    final reading = _readable(() => WeeklyMarketSignal.fromJson(decoded));
     await ApiCacheService.write(endpoint, body, decoded,
         scope: CacheScope.weekly);
-    return _readable(() => WeeklyMarketSignal.fromJson(decoded));
+    return reading;
   }
 
   // ─── Favourites — legacy server copy, read once for the on-device import ──

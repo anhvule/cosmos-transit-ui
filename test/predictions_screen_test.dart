@@ -31,6 +31,8 @@ class _Sent {
       }),
       200));
 
+  void fail() => _answer.completeError(http.ClientException('raw text'));
+
   void status(int code) =>
       _answer.complete(http.Response('{"error":"raw body"}', code));
 }
@@ -146,6 +148,26 @@ void main() {
     expect(endpoints(), ['career']);
     await tapTab(tester, 'Food');
     expect(find.text(ApiFailure.dailyLimit.message), findsOneWidget);
+  });
+
+  screenTest('stops when the server never answers', (tester) async {
+    await open(tester);
+    await tester.pump(const Duration(minutes: 2));
+    await settle(tester);
+    expect(endpoints(), ['career']);
+    await tapTab(tester, 'Current Dasha');
+    expect(find.text(ApiFailure.timeout.message), findsOneWidget);
+  });
+
+  screenTest('stops when there is no connection', (tester) async {
+    await open(tester);
+    sent[0].fail();
+    await settle(tester);
+    sent[1].fail(); // the one automatic second try
+    await settle(tester);
+    expect(endpoints(), ['career', 'career']);
+    await tapTab(tester, 'Food');
+    expect(find.text(ApiFailure.noConnection.message), findsOneWidget);
   });
 
   screenTest('another failure does not stop the rest', (tester) async {

@@ -98,6 +98,20 @@ void _answer(FutureOr<http.Response> Function() answer) {
       });
 }
 
+class _ClosableClient extends http.BaseClient {
+  _ClosableClient(http.Response Function() answer)
+      : _inner = MockClient((_) async => answer());
+  final http.Client _inner;
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) =>
+      _inner.send(request);
+
+  @override
+  void close() => closed = true;
+}
+
 Future<Object> _errorOf(Future<Object?> Function() call) async {
   try {
     await call();
@@ -265,6 +279,66 @@ void main() {
         'day 1');
     expect(await date(force: true), 'day 2');
     expect(_sends, 2);
+  });
+
+  test('calls reuse their cached answers', () async {
+    const period = {
+      'planet': 'Sun',
+      'startDate': '2026-01-01',
+      'endDate': '2026-02-01',
+    };
+    for (final call in _calls.entries) {
+      // Never cached, and three whose models need a full answer to parse.
+      if (const {
+        'old favourites',
+        'yearly summary',
+        'monthly prediction',
+        'wealth',
+      }.contains(call.key)) {
+        continue;
+      }
+      _answer(() => http.Response(
+          jsonEncode({
+            'nakshatra': <String, dynamic>{},
+            'mahadasha': period,
+            'antardasha': period,
+            'pratyantardasha': period,
+            'sookshmadasha': period,
+          }),
+          200));
+      await call.value();
+      await call.value();
+      expect(_sends, 1, reason: call.key);
+    }
+  });
+
+  test('an answer that cannot be parsed is not cached', () async {
+    _answer(() => http.Response(
+        _sends == 1 ? '{"aspects":{"a":1}}' : '{"date":"2026-01-01"}', 200));
+    _expectFailure(await _errorOf(_calls['area']!), ApiFailure.unreadable);
+    final reading =
+        await PredictionApiService.fetch(PredictionArea.career, _request);
+    expect(reading.date, '2026-01-01');
+  });
+
+  test('every client is closed, whatever the answer', () async {
+    for (final answer in <http.Response Function()>[
+      () => http.Response('{}', 200),
+      () => http.Response('', 503),
+      () => throw const SocketException('reset'),
+    ]) {
+      final clients = <_ClosableClient>[];
+      PredictionApiService.clientFactory = () {
+        final client = _ClosableClient(answer);
+        clients.add(client);
+        return client;
+      };
+      await PredictionApiService.fetch(PredictionArea.career, _request,
+              forceRefresh: true)
+          .then<void>((_) {}, onError: (_) {});
+      expect(clients, isNotEmpty);
+      expect(clients.every((c) => c.closed), isTrue);
+    }
   });
 
   test('the request is the one http.post would send', () async {
