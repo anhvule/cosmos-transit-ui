@@ -197,6 +197,36 @@ class PredictionApiService {
     return _readable(() => DashaReading.fromJson(cached));
   }
 
+  /// The cached month [fetchMindEnergyMonthly] would return without the
+  /// network for the person in [request], or null.
+  static MindEnergyMonth? cachedMindEnergyMonthly(
+      PredictionRequest request, String month) {
+    final body = {...request.toJson(), 'month': month}..remove('transitDate');
+    return _cachedMindEnergy(_mindEnergyCacheBody(body));
+  }
+
+  // _schema 2: sub-period (pratyantardasha) + Saturn retrograde drivers.
+  static Map<String, dynamic> _mindEnergyCacheBody(
+          Map<String, dynamic> body) =>
+      {...body, '_schema': 2};
+
+  static MindEnergyMonth? _cachedMindEnergy(Map<String, dynamic> cacheBody) {
+    final cached = ApiCacheService.read('mind-energy-monthly', cacheBody,
+        scope: CacheScope.monthly);
+    if (cached == null) return null;
+    return _readable(() => MindEnergyMonth.fromJson(cached));
+  }
+
+  /// The cached week [fetchMarketSignalWeekly] would return without the
+  /// network, or null.
+  static WeeklyMarketSignal? cachedMarketSignalWeekly(String weekStart) {
+    final cached = ApiCacheService.read(
+        'market-signal-weekly', {'weekStart': weekStart},
+        scope: CacheScope.weekly);
+    if (cached == null) return null;
+    return _readable(() => WeeklyMarketSignal.fromJson(cached));
+  }
+
   static Future<PredictionReading> fetch(
     PredictionArea area,
     PredictionRequest request, {
@@ -467,15 +497,11 @@ class PredictionApiService {
       ),
       'month': month,
     };
-    // _schema 2: sub-period (pratyantardasha) + Saturn retrograde drivers.
-    final cacheBody = {...body, '_schema': 2};
+    final cacheBody = _mindEnergyCacheBody(body);
 
     if (!forceRefresh) {
-      final cached = ApiCacheService.read(endpoint, cacheBody,
-          scope: CacheScope.monthly);
-      if (cached != null) {
-        return _readable(() => MindEnergyMonth.fromJson(cached));
-      }
+      final hit = _cachedMindEnergy(cacheBody);
+      if (hit != null) return hit;
     }
 
     final decoded = await _post(endpoint, body);
@@ -618,11 +644,8 @@ class PredictionApiService {
     final body = <String, dynamic>{'weekStart': weekStart};
 
     if (!forceRefresh) {
-      final cached = ApiCacheService.read(endpoint, body,
-          scope: CacheScope.weekly);
-      if (cached != null) {
-        return _readable(() => WeeklyMarketSignal.fromJson(cached));
-      }
+      final hit = cachedMarketSignalWeekly(weekStart);
+      if (hit != null) return hit;
     }
 
     final decoded = await _post(endpoint, body);

@@ -26,8 +26,8 @@ const _request = PredictionRequest(
 Map<String, dynamic> _answers(String endpoint, String date) {
   Map<String, dynamic> period(String planet) => {
         'planet': planet,
-        'startDate': '2026-01-01T12:00:00Z',
-        'endDate': '2027-03-14T12:00:00Z',
+        'startDate': '2026-01-01T12:00:00',
+        'endDate': '2027-03-14T12:00:00',
       };
   switch (endpoint) {
     case 'dasha':
@@ -144,7 +144,7 @@ void main() {
     career.complete(http.Response('{}', 200));
     await tester.pumpAndSettle();
     expect(sent, hasLength(4));
-    expect(find.text('Nothing notable today.'), findsOneWidget);
+    expect(find.text('No career transits today.'), findsOneWidget);
   });
 
   testWidgets('the market is closed at the weekend', (tester) async {
@@ -194,6 +194,105 @@ void main() {
     await open(tester);
     expect(find.text(ApiFailure.unreadable.message), findsNWidgets(2));
     expect(find.text('Cautious'), findsNothing);
+  });
+
+  testWidgets('Retry asks again when the cached answer lacks today',
+      (tester) async {
+    override = (e) async => http.Response(
+        jsonEncode(_answers(e, e == 'dasha' ? today() : '2027-01-24')), 200);
+    await open(tester);
+    override = null;
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(
+        endpoints().sublist(4), ['market-signal-weekly', 'mind-energy-monthly']);
+    expect(find.text('Cautious'), findsOneWidget);
+  });
+
+  testWidgets('cached parts show while the server is busy', (tester) async {
+    await open(tester);
+    await tester.pumpWidget(const SizedBox());
+
+    // As on another day of the same week and month: two parts are missing.
+    final box = Hive.box<String>('cache');
+    for (final key in box.keys.toList()) {
+      if ('$key'.contains('dasha') || '$key'.contains('career')) {
+        await tester.runAsync(() => box.delete(key));
+      }
+    }
+    sent.clear();
+    override = (_) async => http.Response('', 503);
+    await open(tester);
+    expect(endpoints(), ['dasha']);
+    expect(find.text(ApiFailure.busy.message), findsNWidgets(2));
+    expect(find.text('Cautious'), findsOneWidget);
+    expect(find.text('61'), findsOneWidget);
+  });
+
+  testWidgets('a failed refresh keeps what was there', (tester) async {
+    await open(tester);
+    override = (_) async => throw http.ClientException('raw text');
+    await tester.tap(find.byTooltip('Refresh'));
+    await tester.pumpAndSettle();
+    expect(find.text(ApiFailure.noConnection.message), findsOneWidget);
+    expect(find.text('Cautious'), findsOneWidget);
+    expect(find.text('61'), findsOneWidget);
+    expect(find.text('Retry'), findsNothing);
+  });
+
+  testWidgets('a day the server has no scores for is not shown as zeros',
+      (tester) async {
+    override = (e) async => http.Response(
+        jsonEncode(e == 'mind-energy-monthly'
+            ? {
+                'days': [
+                  {'date': today(), 'overthinking': null, 'focus': null}
+                ]
+              }
+            : _answers(e, today())),
+        200);
+    await open(tester);
+    expect(find.text('No scores for today.'), findsOneWidget);
+    expect(find.text('0'), findsNothing);
+  });
+
+  testWidgets('an open screen moves on at midnight', (tester) async {
+    now = DateTime(2027, 1, 29, 23, 59); // a Friday
+    await open(tester);
+    now = DateTime(2027, 1, 30);
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('Saturday 30 January'), findsOneWidget);
+    expect(find.text('Closed for the weekend.'), findsOneWidget);
+  });
+
+  testWidgets('an answer for yesterday arriving late is ignored',
+      (tester) async {
+    final late = Completer<http.Response>();
+    override = (_) => late.future;
+    await open(tester);
+    override = null;
+    now = DateTime(2027, 1, 26, 7);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(sent, hasLength(5));
+
+    late.complete(http.Response('', 503));
+    await tester.pumpAndSettle();
+    expect(find.text(ApiFailure.busy.message), findsNothing);
+    expect(sent, hasLength(5));
+  });
+
+  testWidgets('refresh is off while loading', (tester) async {
+    final first = Completer<http.Response>();
+    override = (_) => first.future;
+    await open(tester);
+    await tester.tap(find.byTooltip('Refresh'));
+    await tester.pumpAndSettle();
+    expect(sent, hasLength(1));
+    await tester.pumpWidget(const SizedBox());
+    first.complete(http.Response('', 503));
   });
 
   testWidgets('refresh asks again for everything', (tester) async {

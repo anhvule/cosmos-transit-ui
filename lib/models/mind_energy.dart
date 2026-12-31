@@ -52,6 +52,9 @@ class MindEnergyDay {
   final double focus;
   final double irritability;
   final double steadiness;
+
+  /// False when the server had no data for the day; the scores are then 0.
+  final bool hasScores;
   final MindEnergyPeriod? period; // null on older backends
   final List<MindEnergyDriver> drivers;
 
@@ -62,6 +65,7 @@ class MindEnergyDay {
     required this.focus,
     required this.irritability,
     required this.steadiness,
+    this.hasScores = true,
     this.period,
     required this.drivers,
   });
@@ -73,6 +77,7 @@ class MindEnergyDay {
     focus: (json['focus'] as num?)?.toDouble() ?? 0,
     irritability: (json['irritability'] as num?)?.toDouble() ?? 0,
     steadiness: (json['steadiness'] as num?)?.toDouble() ?? 0,
+    hasScores: json['overthinking'] != null,
     period: json['period'] is Map<String, dynamic>
         ? MindEnergyPeriod.fromJson(json['period'] as Map<String, dynamic>)
         : null,

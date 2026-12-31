@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -44,6 +46,9 @@ class _DailyBriefScreenState extends State<DailyBriefScreen>
   // Goes up with every _fetch; an older one stops sending and shows nothing.
   int _run = 0;
 
+  // Moves an open screen on to the next day.
+  Timer? _midnight;
+
   @override
   void initState() {
     super.initState();
@@ -54,6 +59,7 @@ class _DailyBriefScreenState extends State<DailyBriefScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _midnight?.cancel();
     super.dispose();
   }
 
@@ -70,79 +76,131 @@ class _DailyBriefScreenState extends State<DailyBriefScreen>
 
   String get _todayKey => DateFormat('yyyy-MM-dd').format(_today);
 
-  /// Loads every part, one at a time because the server computes one reading
-  /// at a time. Cached parts return at once.
-  Future<void> _fetch({bool forceRefresh = false}) async {
-    final run = ++_run;
-    _today = widget.now();
-    final parts = [
-      for (final part in _Part.values)
-        if (part != _Part.market || !_marketClosed) part,
-    ];
-    setState(() {
-      _dasha = null;
-      _events = null;
-      _market = null;
-      _scores = null;
-      _errors.clear();
-      _loading
-        ..clear()
-        ..addAll(parts);
-    });
+  String get _monthKey => _todayKey.substring(0, 7);
 
-    ApiFailure? stoppedBy;
-    for (final part in parts) {
-      VoidCallback show;
-      if (stoppedBy != null) {
-        final message = stoppedBy.message;
-        show = () => _errors[part] = message;
-      } else {
-        try {
-          show = await _load(part, forceRefresh);
-        } catch (e) {
-          if (e is ApiException && e.failure.stopsTheRest) {
-            stoppedBy = e.failure;
-          }
-          show = () => _errors[part] = plainErrorMessage(e);
-        }
-      }
-      if (!mounted || run != _run) return;
-      setState(() {
-        _loading.remove(part);
-        show();
-      });
-    }
-  }
+  String get _mondayKey => DateFormat('yyyy-MM-dd').format(
+      DateTime(_today.year, _today.month, _today.day - _today.weekday + 1));
 
-  /// Fetches [part] and returns what puts it on screen.
-  Future<VoidCallback> _load(_Part part, bool forceRefresh) async {
+  PredictionRequest get _request {
     final r = widget.request;
-    final today = _todayKey;
-    final request = PredictionRequest(
+    return PredictionRequest(
       name: r.name,
       birthDate: r.birthDate,
       birthTime: r.birthTime,
       latitude: r.latitude,
       longitude: r.longitude,
       timezone: r.timezone,
-      transitDate: today,
+      transitDate: _todayKey,
     );
+  }
+
+  /// Shows what is cached at once, then asks for the rest one at a time,
+  /// because the server computes one reading at a time. With [refresh], asks
+  /// for everything, and what was cached stays if the new answer fails.
+  Future<void> _fetch({bool refresh = false}) async {
+    final run = ++_run;
+    _today = widget.now();
+    _midnight?.cancel();
+    _midnight = Timer(
+        DateTime(_today.year, _today.month, _today.day + 1).difference(_today),
+        _fetch);
+
+    final pending = <_Part>[];
+    setState(() {
+      _dasha = null;
+      _events = null;
+      _market = null;
+      _scores = null;
+      _errors.clear();
+      for (final part in _Part.values) {
+        if (part == _Part.market && _marketClosed) continue;
+        if (refresh || !_showCached(part)) pending.add(part);
+      }
+      _loading
+        ..clear()
+        ..addAll(pending);
+    });
+
+    ApiFailure? stoppedBy;
+    String? refreshError;
+    for (final part in pending) {
+      VoidCallback? show;
+      var message = stoppedBy?.message;
+      if (message == null) {
+        try {
+          show = await _load(part);
+        } catch (e) {
+          if (e is ApiException && e.failure.stopsTheRest) {
+            stoppedBy = e.failure;
+          }
+          message = plainErrorMessage(e);
+        }
+      }
+      if (!mounted || run != _run) return;
+      setState(() {
+        _loading.remove(part);
+        if (show != null) {
+          show();
+        } else if (refresh && _showCached(part)) {
+          refreshError ??= message;
+        } else {
+          _errors[part] = message!;
+        }
+      });
+    }
+    if (refreshError != null && mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(refreshError!)));
+    }
+  }
+
+  /// Fills [part] from the cache. Returns false when it has to be fetched,
+  /// also when what is cached can't be read or lacks today.
+  bool _showCached(_Part part) {
+    try {
+      switch (part) {
+        case _Part.dasha:
+          _dasha = PredictionApiService.cachedDasha(_request);
+          return _dasha != null;
+        case _Part.events:
+          _events =
+              PredictionApiService.cached(PredictionArea.career, _request);
+          return _events != null;
+        case _Part.market:
+          final week =
+              PredictionApiService.cachedMarketSignalWeekly(_mondayKey);
+          if (week == null) return false;
+          _market = _dayOf<MarketSignalDay>(week.days, (d) => d.date, _todayKey);
+          return true;
+        case _Part.scores:
+          final month =
+              PredictionApiService.cachedMindEnergyMonthly(_request, _monthKey);
+          if (month == null) return false;
+          _scores = _dayOf<MindEnergyDay>(month.days, (d) => d.date, _todayKey);
+          return true;
+      }
+    } on ApiException {
+      return false;
+    }
+  }
+
+  /// Fetches [part] from the server and returns what puts it on screen.
+  Future<VoidCallback> _load(_Part part) async {
+    final r = _request;
+    final today = _todayKey;
     switch (part) {
       case _Part.dasha:
-        final reading = await PredictionApiService.fetchDasha(request,
-            forceRefresh: forceRefresh);
+        final reading =
+            await PredictionApiService.fetchDasha(r, forceRefresh: true);
         return () => _dasha = reading;
       case _Part.events:
         final reading = await PredictionApiService.fetch(
-            PredictionArea.career, request,
-            forceRefresh: forceRefresh);
+            PredictionArea.career, r,
+            forceRefresh: true);
         return () => _events = reading;
       case _Part.market:
-        final monday =
-            DateTime(_today.year, _today.month, _today.day - _today.weekday + 1);
         final week = await PredictionApiService.fetchMarketSignalWeekly(
-            weekStart: DateFormat('yyyy-MM-dd').format(monday),
-            forceRefresh: forceRefresh);
+            weekStart: _mondayKey, forceRefresh: true);
         final day = _dayOf(week.days, (d) => d.date, today);
         return () => _market = day;
       case _Part.scores:
@@ -153,8 +211,8 @@ class _DailyBriefScreenState extends State<DailyBriefScreen>
             latitude: r.latitude,
             longitude: r.longitude,
             timezone: r.timezone,
-            month: today.substring(0, 7),
-            forceRefresh: forceRefresh);
+            month: _monthKey,
+            forceRefresh: true);
         final day = _dayOf(month.days, (d) => d.date, today);
         return () => _scores = day;
     }
@@ -178,7 +236,7 @@ class _DailyBriefScreenState extends State<DailyBriefScreen>
             tooltip: 'Refresh',
             icon: const Icon(Icons.refresh),
             onPressed:
-                _loading.isEmpty ? () => _fetch(forceRefresh: true) : null,
+                _loading.isEmpty ? () => _fetch(refresh: true) : null,
           ),
         ],
       ),
@@ -202,7 +260,6 @@ class _DailyBriefScreenState extends State<DailyBriefScreen>
             _card(_Part.scores, 'Mind & Energy', _scoresBody),
             if (_loading.isEmpty && _errors.isNotEmpty)
               ElevatedButton(
-                // Parts that did load come back from the cache.
                 onPressed: _fetch,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF7C4DFF),
@@ -233,11 +290,14 @@ class _DailyBriefScreenState extends State<DailyBriefScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title,
-              style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700)),
+          Semantics(
+            header: true,
+            child: Text(title,
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700)),
+          ),
           const SizedBox(height: 8),
           if (_loading.contains(part))
             const Text('Loading…', style: _muted)
@@ -264,7 +324,7 @@ class _DailyBriefScreenState extends State<DailyBriefScreen>
   List<Widget> _eventsBody() {
     final events = _events!.aspects;
     if (events.isEmpty) {
-      return const [Text('Nothing notable today.', style: _text)];
+      return const [Text('No career transits today.', style: _text)];
     }
     return [
       for (final e in events)
@@ -290,11 +350,17 @@ class _DailyBriefScreenState extends State<DailyBriefScreen>
     return [
       Text(verdict, style: _text.copyWith(fontWeight: FontWeight.w700)),
       if (m.summary.isNotEmpty) Text(m.summary, style: _muted),
+      const SizedBox(height: 6),
+      const Text("From three investors' birth charts. Not investment advice.",
+          style: _muted),
     ];
   }
 
   List<Widget> _scoresBody() {
     final day = _scores!;
+    if (!day.hasScores) {
+      return const [Text('No scores for today.', style: _text)];
+    }
     return [
       for (final m in mindEnergyMetrics) ...[
         _row(m.label, '${m.pick(day).round()}'),

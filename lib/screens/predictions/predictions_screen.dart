@@ -1731,7 +1731,8 @@ class _SectionHeader extends StatelessWidget {
 
 /// Targets for the header-bar overflow menu.
 enum _NavTarget {
-  dailyBrief, essenceCycle,
+  dailyBrief,
+  essenceCycle,
   dasha,
   investmentForecast,
   marketSignal,
