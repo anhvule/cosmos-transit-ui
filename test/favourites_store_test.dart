@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:cosmictransit/models/favourite.dart';
@@ -14,6 +16,21 @@ Favourite _remote(String date, String description, {String? title}) =>
       'description': description,
       'createdAt': '2026-05-01 08:00:00',
     });
+
+/// Fails while the import is turning the rows into something to store.
+class _FailsPartway extends ListBase<Favourite> {
+  _FailsPartway(this._rows);
+  final List<Favourite> _rows;
+  @override
+  int get length => _rows.length + 1;
+  @override
+  set length(int value) => throw UnsupportedError('fixed');
+  @override
+  Favourite operator [](int i) =>
+      i < _rows.length ? _rows[i] : throw StateError('write failed');
+  @override
+  void operator []=(int i, Favourite value) => throw UnsupportedError('fixed');
+}
 
 void main() {
   late Directory dir;
@@ -66,6 +83,7 @@ void main() {
 
       expect(added, 1);
       final f = FavouritesStore.list().single;
+      expect(f.title, 'Old');
       expect(f.description, 'from server');
       expect(f.createdAt, '2026-05-01 08:00:00');
     });
@@ -105,6 +123,49 @@ void main() {
 
       expect(added, 1);
       expect(FavouritesStore.list(), hasLength(2));
+    });
+
+    test('two imports at once fetch once and add no duplicates', () async {
+      var calls = 0;
+      final answer = Completer<List<Favourite>>();
+      Future<List<Favourite>> fetch() {
+        calls++;
+        return answer.future;
+      }
+
+      final both = Future.wait([
+        FavouritesStore.importFromServerOnce(fetch),
+        FavouritesStore.importFromServerOnce(fetch),
+      ]);
+      answer.complete(
+          [_remote('2026-04-04', 'one'), _remote('2026-04-05', 'two')]);
+      await both;
+
+      expect(calls, 1);
+      expect(FavouritesStore.list(), hasLength(2));
+    });
+
+    test('an import that fails partway is retried next time', () async {
+      await expectLater(
+        FavouritesStore.importFromServerOnce(() async => _FailsPartway(
+            [_remote('2026-04-04', 'one')])),
+        throwsStateError,
+      );
+
+      final added = await FavouritesStore.importFromServerOnce(
+          () async => [_remote('2026-04-04', 'one')]);
+
+      expect(added, 1);
+      expect(FavouritesStore.list(), hasLength(1));
+    });
+
+    test('an unreadable server row does not block the others', () {
+      final items = Favourite.listFromJson([
+        {'id': 1, 'transitDate': null, 'description': 'bad'},
+        'not a row',
+        {'id': 2, 'transitDate': '2026-04-04', 'description': 'good'},
+      ]);
+      expect(items.single.description, 'good');
     });
 
     test('an empty server list still marks the import done', () async {

@@ -39,16 +39,28 @@ class FavouritesStore {
     required String description,
     String? createdAt,
   }) async {
-    final cleanTitle = (title == null || title.trim().isEmpty) ? null : title;
-    final row = <String, dynamic>{
-      'transitDate': transitDate,
-      'title': cleanTitle,
-      'description': description,
-      'createdAt': createdAt ?? _nowUtc(),
-    };
+    final row = _row(
+      transitDate: transitDate,
+      title: title,
+      description: description,
+      createdAt: createdAt ?? _nowUtc(),
+    );
     final id = await _box.add(jsonEncode(row));
     return Favourite.fromJson({...row, 'id': id});
   }
+
+  static Map<String, dynamic> _row({
+    required String transitDate,
+    required String? title,
+    required String description,
+    required String createdAt,
+  }) =>
+      {
+        'transitDate': transitDate,
+        'title': (title == null || title.trim().isEmpty) ? null : title,
+        'description': description,
+        'createdAt': createdAt,
+      };
 
   static Future<void> delete(int id) => _box.delete(id);
 
@@ -56,7 +68,7 @@ class FavouritesStore {
   ///
   /// Returns how many were added. A failed fetch leaves the import pending
   /// for the next call; rows already on the device are skipped, so a retry
-  /// after a partial import adds no duplicates. Server rows are left alone.
+  /// adds no duplicates. Server rows are left alone.
   static Future<int> importFromServerOnce(
       Future<List<Favourite>> Function() fetch) {
     return _importing ??= _import(fetch).whenComplete(() => _importing = null);
@@ -72,19 +84,21 @@ class FavouritesStore {
       return 0;
     }
     final seen = list().map(_signature).toSet();
-    var added = 0;
-    for (final f in remote) {
-      if (!seen.add(_signature(f))) continue;
-      await add(
-        transitDate: f.transitDate,
-        title: f.title,
-        description: f.description,
-        createdAt: f.createdAt,
-      );
-      added++;
-    }
+    final rows = [
+      for (final f in remote)
+        if (seen.add(_signature(f)))
+          jsonEncode(_row(
+            transitDate: f.transitDate,
+            title: f.title,
+            description: f.description,
+            createdAt: f.createdAt,
+          )),
+    ];
+    // One write, so closing the app midway can't leave half an import. The
+    // flag comes last: if the write fails, the next call imports again.
+    await _box.addAll(rows);
     await flags.put(_importedKey, '1');
-    return added;
+    return rows.length;
   }
 
   static String _signature(Favourite f) =>

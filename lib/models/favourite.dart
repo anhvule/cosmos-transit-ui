@@ -26,4 +26,18 @@ class Favourite {
         description: (json['description'] as String?) ?? '',
         createdAt: (json['createdAt'] as String?) ?? '',
       );
+
+  /// Parses rows from the server, leaving out any that can't be read so one
+  /// bad row doesn't keep the others from being imported.
+  static List<Favourite> listFromJson(List<dynamic> rows) {
+    final items = <Favourite>[];
+    for (final row in rows) {
+      try {
+        items.add(Favourite.fromJson(row as Map<String, dynamic>));
+      } catch (_) {
+        continue;
+      }
+    }
+    return items;
+  }
 }

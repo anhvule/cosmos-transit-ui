@@ -718,10 +718,7 @@ class PredictionApiService {
             '$_baseUrl/api/favourites?userKey=${Uri.encodeQueryComponent(userKey)}'))
         .timeout(const Duration(seconds: 30));
     if (response.statusCode == 200) {
-      final decoded = jsonDecode(response.body) as List;
-      return decoded
-          .map((e) => Favourite.fromJson(e as Map<String, dynamic>))
-          .toList();
+      return Favourite.listFromJson(jsonDecode(response.body) as List);
     }
     throw Exception(
         'Failed to list favourites: ${response.statusCode} ${response.body}');
