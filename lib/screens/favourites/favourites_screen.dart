@@ -2,13 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../../models/favourite.dart';
+import '../../services/favourites_store.dart';
 import '../../services/prediction_api_service.dart';
 import '../../services/storage_service.dart';
 import '../../widgets/cosmic_loader.dart';
 
-/// Per-user transit-date bookmarks with a memory note. Backed by
-/// /api/favourites — list, add, delete. Identity is the device key from
-/// StorageService (no auth).
+/// Transit-date bookmarks with a memory note, stored on this device by
+/// FavouritesStore. Favourites saved to the server by older versions are
+/// copied over once, in the background.
 class FavouritesScreen extends StatefulWidget {
   /// Optional pre-filled date for the "add" dialog when this screen is opened
   /// from another screen with a date in context (e.g. tapping a bookmark
@@ -22,7 +23,6 @@ class FavouritesScreen extends StatefulWidget {
 }
 
 class _FavouritesScreenState extends State<FavouritesScreen> {
-  late final String _userKey;
   bool _loading = false;
   String? _error;
   List<Favourite> _items = const [];
@@ -30,9 +30,9 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
   @override
   void initState() {
     super.initState();
-    _userKey = StorageService.getDeviceKey();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _refresh();
+      _importFromServer();
       if (!mounted) return;
       if (widget.prefilledDate != null) {
         _openAddDialog(initialDate: widget.prefilledDate);
@@ -41,15 +41,12 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
   }
 
   Future<void> _refresh() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
     try {
-      final items = await PredictionApiService.listFavourites(_userKey);
+      final items = FavouritesStore.list();
       if (!mounted) return;
       setState(() {
         _items = items;
+        _error = null;
         _loading = false;
       });
     } catch (e) {
@@ -61,6 +58,15 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
     }
   }
 
+  /// Pull in favourites an older version saved to the server. Runs in the
+  /// background so a slow or unreachable server never blocks the list.
+  Future<void> _importFromServer() async {
+    final added = await FavouritesStore.importFromServerOnce(
+      () => PredictionApiService.listFavourites(StorageService.getDeviceKey()),
+    );
+    if (added > 0 && mounted) await _refresh();
+  }
+
   Future<void> _openAddDialog({DateTime? initialDate}) async {
     final result = await showDialog<_NewFavourite>(
       context: context,
@@ -69,8 +75,7 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
     if (result == null) return;
     setState(() => _loading = true);
     try {
-      await PredictionApiService.createFavourite(
-        userKey: _userKey,
+      await FavouritesStore.add(
         transitDate: _formatDate(result.date),
         title: result.title,
         description: result.description,
@@ -91,7 +96,7 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
 
   Future<void> _delete(Favourite f) async {
     try {
-      await PredictionApiService.deleteFavourite(id: f.id, userKey: _userKey);
+      await FavouritesStore.delete(f.id);
       if (!mounted) return;
       setState(() => _items = _items.where((x) => x.id != f.id).toList());
       ScaffoldMessenger.of(context).showSnackBar(
