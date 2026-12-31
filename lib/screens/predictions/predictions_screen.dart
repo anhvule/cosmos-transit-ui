@@ -13,6 +13,7 @@ import '../../services/storage_service.dart';
 import '../../services/favourites_store.dart';
 import '../investment_forecast/investment_forecast_screen.dart';
 import '../market_signal/market_signal_screen.dart';
+import '../daily_brief/daily_brief_screen.dart';
 import '../dasha/dasha_screen.dart';
 import '../essence_cycle/essence_cycle_screen.dart';
 import '../yearly/yearly_screen.dart';
@@ -141,13 +142,6 @@ class _PredictionsScreenState extends State<PredictionsScreen>
   DashaReading? _dashaResult;
   String? _dashaError;
   bool _dashaLoading = false;
-
-  static const _stopsTheRest = {
-    ApiFailure.busy,
-    ApiFailure.dailyLimit,
-    ApiFailure.timeout,
-    ApiFailure.noConnection,
-  };
 
   // Goes up with every _fetchAll. A fetch started under an older number is
   // stale: it must stop sending and must not touch the tabs.
@@ -427,6 +421,19 @@ class _PredictionsScreenState extends State<PredictionsScreen>
     return n;
   }
 
+  void _openDailyBrief() {
+    final req = _buildRequest();
+    if (req == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please fill all fields correctly.')),
+      );
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => DailyBriefScreen(request: req)),
+    );
+  }
+
   void _openDasha() {
     final req = _buildRequest();
     if (req == null) {
@@ -657,12 +664,10 @@ class _PredictionsScreenState extends State<PredictionsScreen>
       final area = pending.removeAt(0);
       final failure = await _fetchOne(area, req, forceRefresh: forceRefresh);
       if (!mounted || run != _fetchRun) return;
-      if (_stopsTheRest.contains(failure)) {
-        // The rest would most likely fail the same way, each after its own
-        // wait of up to two minutes if the server is silent.
+      if (failure != null && failure.stopsTheRest) {
         setState(() {
           for (final a in pending) {
-            _showError(a, failure!.message);
+            _showError(a, failure.message);
           }
         });
         return;
@@ -944,6 +949,9 @@ class _PredictionsScreenState extends State<PredictionsScreen>
               ),
               onSelected: (target) {
                 switch (target) {
+                  case _NavTarget.dailyBrief:
+                    _openDailyBrief();
+                    break;
                   case _NavTarget.essenceCycle:
                     _openEssenceCycle();
                     break;
@@ -974,6 +982,11 @@ class _PredictionsScreenState extends State<PredictionsScreen>
                 }
               },
               itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: _NavTarget.dailyBrief,
+                  child: _MenuRow(
+                      icon: Icons.wb_sunny_outlined, label: 'Daily Brief'),
+                ),
                 PopupMenuItem(
                   value: _NavTarget.essenceCycle,
                   child: _MenuRow(
@@ -1718,7 +1731,7 @@ class _SectionHeader extends StatelessWidget {
 
 /// Targets for the header-bar overflow menu.
 enum _NavTarget {
-  essenceCycle,
+  dailyBrief, essenceCycle,
   dasha,
   investmentForecast,
   marketSignal,
